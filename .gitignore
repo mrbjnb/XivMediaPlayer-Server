@@ -6,3 +6,8 @@ obj/
 *.db-shm
 *.db-wal
 DiagnosticReports/
+# Worker
+node_modules/
+dist/
+.wrangler/
+.dev.vars

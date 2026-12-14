@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "xivmediaplayer-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      // One object holds every TV placement (same data the old server kept in SQLite).
+      { "name": "TV_REGISTRY", "class_name": "TvRegistry" },
+      // One object per area (location key) runs the live watch-together sync.
+      { "name": "SYNC_ROOM", "class_name": "SyncRoom" }
+    ]
+  },
+  // SQLite-backed Durable Objects are the kind available on the Workers Free plan.
+  "exports": {
+    "TvRegistry": { "type": "durable-object", "storage": "sqlite" },
+    "SyncRoom": { "type": "durable-object", "storage": "sqlite" }
+  }
+}
