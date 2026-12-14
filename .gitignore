@@ -1,0 +1,8 @@
+bin/
+obj/
+*.user
+# Server data: never commit databases
+*.db
+*.db-shm
+*.db-wal
+DiagnosticReports/
