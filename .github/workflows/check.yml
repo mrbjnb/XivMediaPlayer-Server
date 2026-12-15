@@ -21,3 +21,5 @@ jobs:
       - run: npm run check
       # Bundle the Worker the same way a deploy would, without deploying
       - run: npm run build
+      # Room lifecycle tests against a local `wrangler dev`
+      - run: npm test
