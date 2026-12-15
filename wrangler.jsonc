@@ -4,6 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  "vars": {
+    // A sync room left empty this long pauses where it was (the tests shorten it).
+    "EMPTY_ROOM_PAUSE_MS": "30000"
+  },
   "durable_objects": {
     "bindings": [
       // One object holds every TV placement (same data the old server kept in SQLite).

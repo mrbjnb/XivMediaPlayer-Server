@@ -17,8 +17,8 @@ are a port of its `RoomsController.cs`. The original C# server is kept in `XivMe
 
 ## Build
 
-`npm ci`, then `npm run check` (type check) and `npm run build` (bundle without deploying).
-GitHub Actions runs both on every push.
+`npm ci`, then `npm run check` (type check), `npm run build` (bundle without deploying) and `npm test`
+(room tests against a local `wrangler dev`, Node 24). GitHub Actions runs all three on every push.
 
 ## Licence
 

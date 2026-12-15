@@ -17,6 +17,9 @@ Discord login, banners, venue settings, events and media history are not on this
 Connect: `GET /api/rooms/{locationKey}/sync?ownerId={OwnerId}&player={player id hash}` with a WebSocket upgrade.
 `player` is the plugin's `ComputePlayerIdHash(name, worldId)`, so the host can draw status icons above the right head.
 
+A new connection with the same `ownerId` and `player` replaces the old one: the server closes the old one with code
+`4001` (`replaced`), and that close does not count as the player leaving.
+
 All messages are JSON objects with a `type`.
 
 ### Clock
@@ -57,12 +60,19 @@ Expected video position: `playing` → `positionMs + (sharedNow − atServerMs)`
 ### Server → host only
 
 `{"type":"members","loadId":…,"members":[{"playerHash":…,"status":"loading"|"ready"|"error"}]}` while waiting.
-`error` also covers players who disconnected during the wait.
+`error` also covers players who disconnected during the wait. A `seek` while waiting makes the sender the host, and the
+new host gets the list.
 
 ### Waiting and auto start
 
 After `load`, the server starts the video by itself (1 s later, for everyone) as soon as nobody in the area is still `loading`.
-Players who fail or disconnect do not block it. The host can `play` at any time.
+Players who fail or disconnect do not block it. With nobody connected it does not start. The host can `play` at any time.
+
+### Empty room
+
+The server notes when the last player leaves. If the first player to come back does so 30 s or more later
+(`EMPTY_ROOM_PAUSE_MS`) and the room was `playing` or `waiting`, it becomes `paused` where it was when the room emptied.
+A shorter drop changes nothing.
 
 ### Drift (plugin side)
 

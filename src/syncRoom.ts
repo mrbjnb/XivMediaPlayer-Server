@@ -16,6 +16,10 @@ const MAX_ID_LENGTH = 128;
 const MAX_URL_LENGTH = 4096;
 const MAX_TITLE_LENGTH = 512;
 const MAX_PLAYLIST_LENGTH = 8192;
+/** A room left empty at least this long pauses where it was (the EMPTY_ROOM_PAUSE_MS variable can change it). */
+const DEFAULT_EMPTY_ROOM_PAUSE_MS = 30_000;
+/** Close code for a connection that the same player replaced with a new one. */
+const REPLACED_CLOSE_CODE = 4001;
 
 type Phase = "idle" | "waiting" | "playing" | "paused";
 type LoadStatus = "idle" | "loading" | "ready" | "error";
@@ -44,6 +48,8 @@ interface RoomState {
   atServerMs: number;
   /** Players who disconnected while this load was waiting; the host sees them as an X. */
   left: string[];
+  /** Server time when the last player left, or null while someone is here. */
+  emptySince: number | null;
 }
 
 const EMPTY_STATE: RoomState = {
@@ -57,6 +63,7 @@ const EMPTY_STATE: RoomState = {
   positionMs: 0,
   atServerMs: 0,
   left: [],
+  emptySince: null,
 };
 
 type Message = Record<string, unknown>;
@@ -138,6 +145,11 @@ export class SyncRoom extends DurableObject<Env> {
     }
   }
 
+  private emptyRoomPauseMs(): number {
+    const value = Number(this.env.EMPTY_ROOM_PAUSE_MS);
+    return value > 0 ? value : DEFAULT_EMPTY_ROOM_PAUSE_MS;
+  }
+
   /** Where the video is now, on the shared clock. */
   private currentPosition(state: RoomState, now: number): number {
     if (state.phase !== "playing") return state.positionMs;
@@ -168,12 +180,12 @@ export class SyncRoom extends DurableObject<Env> {
   }
 
   /** Sends the load status of everyone else to the host (only the host sees it, as icons above heads). */
-  private sendMembersToHost(state: RoomState): void {
+  private sendMembersToHost(state: RoomState, except?: WebSocket): void {
     if (state.hostOwnerId === "") return;
     const members: { playerHash: string; status: LoadStatus }[] = [];
     const hostSockets: WebSocket[] = [];
 
-    for (const ws of this.sockets()) {
+    for (const ws of this.sockets(except)) {
       const att = this.attachment(ws);
       if (!att) continue;
       if (att.ownerId === state.hostOwnerId) {
@@ -195,15 +207,17 @@ export class SyncRoom extends DurableObject<Env> {
   }
 
   /** While waiting: start by itself once nobody in the area is still loading. */
-  private async maybeAutoStart(state: RoomState, now: number): Promise<void> {
+  private async maybeAutoStart(state: RoomState, now: number, except?: WebSocket): Promise<void> {
     if (state.phase !== "waiting") return;
-    for (const ws of this.sockets()) {
+    const sockets = this.sockets(except);
+    if (sockets.length === 0) return; // nobody here to start it for
+    for (const ws of sockets) {
       const att = this.attachment(ws);
       if (att && att.loadId === state.loadId && att.status === "loading") return;
     }
     const next: RoomState = { ...state, phase: "playing", atServerMs: now + START_LEAD_MS, left: [] };
     await this.saveState(next);
-    this.broadcast(this.stateMessage(next, now));
+    this.broadcast(this.stateMessage(next, now), except);
   }
 
   private error(ws: WebSocket, code: string, message: string): void {
@@ -216,9 +230,6 @@ export class SyncRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade.", { status: 426 });
     }
-    if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) {
-      return new Response("Too many connections in this area.", { status: 429 });
-    }
 
     const url = new URL(request.url);
     const ownerId = url.searchParams.get("ownerId") ?? "";
@@ -227,14 +238,36 @@ export class SyncRoom extends DurableObject<Env> {
       return new Response("Missing or invalid ownerId/player.", { status: 400 });
     }
 
+    // The same player connecting again replaces their old connection, which may be dead without the server knowing.
+    for (const socket of this.sockets()) {
+      const old = this.attachment(socket);
+      if (!old || old.ownerId !== ownerId || old.playerHash !== playerHash) continue;
+      this.setAttachment(socket, { ...old, loadId: -1 });
+      socket.close(REPLACED_CLOSE_CODE, "replaced");
+    }
+    if (this.sockets().length >= MAX_CONNECTIONS) {
+      return new Response("Too many connections in this area.", { status: 429 });
+    }
+
     const keyHeader = request.headers.get("X-Location-Key");
     if (keyHeader !== null && (await this.getLocationKey()) === "") {
       this.locationKey = decodeURIComponent(keyHeader);
       await this.ctx.storage.put("locationKey", this.locationKey);
     }
 
-    const state = await this.getState();
+    let state = await this.getState();
     const now = Date.now();
+
+    // Someone is back. A room that was empty for long enough waits paused where the last player left it.
+    if (state.emptySince !== null) {
+      const longEmpty = now - state.emptySince >= this.emptyRoomPauseMs();
+      if (longEmpty && (state.phase === "playing" || state.phase === "waiting")) {
+        const positionMs = this.currentPosition(state, state.emptySince);
+        state = { ...state, phase: "paused", positionMs, atServerMs: now, left: [] };
+      }
+      state = { ...state, emptySince: null };
+      await this.saveState(state);
+    }
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -288,7 +321,7 @@ export class SyncRoom extends DurableObject<Env> {
       case "loadFailed":
         return this.onLoadResult(ws, att, msg, "error", now);
       case "play":
-        return this.onPlay(ws, att, msg, now);
+        return this.onPlay(ws, att, msg);
       case "pause":
         return this.onPause(ws, att, msg, now);
       case "seek":
@@ -320,7 +353,14 @@ export class SyncRoom extends DurableObject<Env> {
 
   private async onDisconnect(ws: WebSocket): Promise<void> {
     const att = this.attachment(ws);
-    const state = await this.getState();
+    // A replaced connection: the player is still here on the new one.
+    if (att?.loadId === -1) return;
+    let state = await this.getState();
+
+    if (state.emptySince === null && this.sockets(ws).length === 0) {
+      state = { ...state, emptySince: Date.now() };
+      await this.saveState(state);
+    }
     if (!att || state.phase !== "waiting" || att.loadId !== state.loadId) return;
 
     let next = state;
@@ -328,8 +368,8 @@ export class SyncRoom extends DurableObject<Env> {
       next = { ...state, left: [...state.left, att.playerHash] };
       await this.saveState(next);
     }
-    this.sendMembersToHost(next);
-    await this.maybeAutoStart(next, Date.now());
+    this.sendMembersToHost(next, ws);
+    await this.maybeAutoStart(next, Date.now(), ws);
   }
 
   // ---------- control messages (anyone, unless a TV here is locked by someone else) ----------
@@ -393,8 +433,10 @@ export class SyncRoom extends DurableObject<Env> {
   }
 
   /** Play now (also the host's "start without waiting"). */
-  private async onPlay(ws: WebSocket, att: Attachment, msg: Message, now: number): Promise<void> {
+  private async onPlay(ws: WebSocket, att: Attachment, msg: Message): Promise<void> {
     if (!(await this.checkControl(ws, att, msg))) return;
+    // Read the clock again: the lock check took time, and everyone needs the full start lead.
+    const now = Date.now();
     const state = await this.getState();
     if (state.loadId === 0 || state.url === "") return;
 
@@ -440,6 +482,8 @@ export class SyncRoom extends DurableObject<Env> {
     const next: RoomState = { ...state, hostOwnerId: att.ownerId, positionMs, atServerMs: now };
     await this.saveState(next);
     this.broadcast(this.stateMessage(next, now));
+    // The sender is the host now, and needs the load list while the room still waits.
+    if (next.phase === "waiting") this.sendMembersToHost(next);
   }
 
   private async onStop(ws: WebSocket, att: Attachment, msg: Message, now: number): Promise<void> {
