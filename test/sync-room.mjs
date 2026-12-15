@@ -158,10 +158,8 @@ test("a replaced connection is closed and never shown as failed", async () => {
   const waiting = await oldB.next(phase("waiting"));
 
   const b = await connect(room, "b");
-  await sleep(1000);
-  const stateAfterOneSecond = oldB.socket.readyState;
-  assert.equal(await Promise.race([oldB.closed, sleep(15_000, "no close event")]), 4001,
-    `readyState after 1 s: ${stateAfterOneSecond}`);
+  // The close event can come about 10 s late: the local runtime keeps the TCP connection open for a while.
+  assert.equal(await Promise.race([oldB.closed, sleep(15_000, "no close event")]), 4001);
   b.send({ type: "loaded", loadId: waiting.loadId });
   await a.next((m) => m.type === "members" && m.members.some((x) => x.playerHash === "hash-b" && x.status === "ready"));
   await never(a, (m) => m.type === "members" && m.members.some((x) => x.status === "error"));
