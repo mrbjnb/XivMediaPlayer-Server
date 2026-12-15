@@ -404,6 +404,7 @@ export class SyncRoom extends DurableObject<Env> {
       positionMs: asPosition(msg.positionMs) ?? 0,
       atServerMs: now,
       left: [],
+      emptySince: null,
     };
 
     for (const socket of this.sockets()) {
